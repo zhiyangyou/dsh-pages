@@ -896,3 +896,354 @@ test('R3 ensureStyle HMR 更新：已存在 style 标签时原地刷新 CSS 且�
     })
   } finally { h.dispose() }
 })
+
+// 8. PTC run_code 子调用（tool/ptc-dispatch）汇入 pagesTurnDefinition 与 TurnTail
+
+/** 模拟 DSH locationIndex + ConversationNodeAssembler 的最小引擎模型：先更新 location，再执行 match 与 start/update */
+function createTurnEngine(def) {
+  let currentTurn = undefined
+  let currentStep = undefined
+  const contexts = new Map()
+  const indexEvent = (event) => {
+    const d = event.data || {}
+    if (event.type === 'turn/start') {
+      currentTurn = d.turn
+      currentStep = undefined
+      return { kind: 'turn', turn: { turn: d.turn } }
+    }
+    if (event.type === 'turn/end') {
+      const loc = currentTurn === d.turn ? { kind: 'turn', turn: { turn: d.turn } } : { kind: 'session' }
+      if (currentTurn === d.turn) { currentTurn = undefined; currentStep = undefined }
+      return loc
+    }
+    if (event.type === 'step/start') {
+      currentTurn = d.turn
+      currentStep = d.step
+    } else if (event.type === 'step/end' && currentTurn === d.turn && currentStep === d.step) {
+      currentStep = undefined
+    }
+    const turn = d.turn !== undefined ? d.turn : currentTurn
+    if (turn === undefined) return { kind: 'session' }
+    const step = d.step !== undefined ? d.step : currentStep
+    return { kind: 'step', turn: { turn }, ...(step !== undefined ? { step: { turn, step } } : {}) }
+  }
+  const feed = (events) => {
+    const matched = []
+    for (const event of events) {
+      const location = indexEvent(event)
+      const m = def.match(event)
+      matched.push({ event, m, location })
+      if (!m) continue
+      let ctx = contexts.get(m.id)
+      if (!ctx) {
+        ctx = { id: m.id, matches: [], state: undefined }
+        contexts.set(m.id, ctx)
+      }
+      const matchArg = { event, role: m.role, location }
+      const starting = m.role === 'start' && ctx.state === undefined
+      ctx.matches.push(m)
+      if (starting) ctx.state = def.start({ state: undefined }, matchArg)
+      else if (ctx.state !== undefined) ctx.state = def.update({ state: ctx.state }, matchArg)
+    }
+    return matched
+  }
+  return {
+    feed,
+    replaceWindow(events) {
+      currentTurn = undefined
+      currentStep = undefined
+      contexts.clear()
+      return feed([...events].sort((a, b) => a.seq - b.seq))
+    },
+    buildAll() {
+      return [...contexts.values()].map((ctx) => ({ id: ctx.id, ctx, loc: def.buildLocationData({ state: ctx.state }, 'turn', undefined) }))
+    },
+  }
+}
+
+const ptcDispatch = (seq, opts = {}) => ({
+  type: 'tool/ptc-dispatch', seq,
+  data: {
+    rootCallId: opts.rootCallId || 'rc-1',
+    parentCallId: opts.parentCallId || 'rc-1',
+    subCallId: opts.subCallId || 'rc-1:ptc:1',
+    name: opts.name || 'show_page',
+    arguments: opts.arguments !== undefined ? opts.arguments : { title: opts.title || 'PTC页', display: opts.display || 'card' },
+    isError: opts.isError === true,
+    content: opts.content || [{ type: 'text', text: opts.text || `已生成页面\n/dsh-pages/page?id=${opts.id || ID}&v=${opts.v || 1}&h=300` }],
+    ...(opts.meta !== undefined ? { meta: opts.meta } : { meta: { id: opts.id || ID, v: opts.v || 1, title: opts.title || 'PTC页', display: opts.display || 'card', url: opts.url || `http://127.0.0.1:3080/dsh-pages/page?id=${opts.id || ID}&v=${opts.v || 1}` } }),
+  },
+})
+
+const ptcTurnEvents = () => [
+  { type: 'turn/start', seq: 1, data: { turn: 1 } },
+  { type: 'step/start', seq: 2, data: { turn: 1, step: 1 } },
+  { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'rc-1', name: 'run_code', arguments: JSON.stringify({ code: 'inspect(await tools.show_page({ title: "PTC页" }))', description: 'PTC 生成网页' }) } },
+]
+
+test('PTC 单次生成：tool/ptc-dispatch（无 data.turn、arguments 为对象）归入同一 Context 并渲染 TurnTail 紧凑卡片', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition, TurnTail, setToggle } = h._t
+      const ptcMeta = { id: ID, v: 1, title: 'PTC页', display: 'card', url: `http://127.0.0.1:3080/dsh-pages/page?id=${ID}&v=1` }
+      const events = [
+        ...ptcTurnEvents(),
+        ptcDispatch(4, { meta: ptcMeta }),
+        { type: 'tool/result', seq: 5, surfaceOp: 'append', data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'rc-1' }, content: [{ type: 'text', text: 'PTC 工具已完成' }], isError: false } } },
+        { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+      ]
+      assert.equal(events[3].data.turn, undefined, '前提：PTC 事件 data 中故意不带 turn')
+      assert.equal(typeof events[3].data.arguments, 'object', '前提：PTC arguments 是规范化对象')
+
+      for (const mode of ['append', 'replaceWindow']) {
+        const engine = createTurnEngine(pagesTurnDefinition)
+        const matched = mode === 'append' ? engine.feed(events) : engine.replaceWindow(events)
+        const ptcMatch = matched.find((x) => x.event.type === 'tool/ptc-dispatch').m
+        assert.ok(ptcMatch, `${mode}: PTC show_page 事件必须被 match`)
+        assert.equal(ptcMatch.id, '1', `${mode}: 必须归入 turn/start 的 Context id "1"`)
+        assert.equal(ptcMatch.role, 'update', 'PTC 子调用只能是 update，不能另起 start')
+        for (const ctx of engine.buildAll()) {
+          assert.equal(ctx.ctx.matches[0].role, 'start', '引擎约束：Context matches[0] 必须是 start')
+        }
+        const all = engine.buildAll().filter((x) => x.loc !== null)
+        assert.equal(all.length, 1, `${mode}: 只能有一个 Context 发布 TURN_KEY locationData`)
+        const loc = all[0].loc
+        assert.equal(loc.turn, 1)
+        assert.equal(loc.key, 'dsh-pages-turn')
+        assert.equal(loc.value.pages.length, 1, `${mode}: 应收集到 1 个 PTC 页面`)
+        assert.deepEqual(
+          (({ id, v, h: ph, title, display, url }) => ({ id, v, h: ph, title, display, url }))(loc.value.pages[0]),
+          { id: ID, v: 1, h: 300, title: 'PTC页', display: 'card', url: ptcMeta.url },
+        )
+
+        for (const toggleOn of [true, false]) {
+          setToggle(toggleOn)
+          const tree = expand(TurnTail({
+            turn: { data: new Map([[loc.key, loc.value]]), end: { seq: 6 } },
+            seq: 6, t: (k) => k, open: () => {},
+          }))
+          assert.ok(tree, `${mode} toggle=${toggleOn}: TurnTail 不应为 null`)
+          assert.ok(tree.props.className.includes('dsp-tail'))
+          const cards = findAll(tree, (n) => typeof n.props.className === 'string' && n.props.className.split(/\s+/).includes('dsp-card'))
+          assert.equal(cards.length, 1, 'TurnTail 必须渲染 1 张 .dsp-card')
+          assert.equal(cards[0].props['data-dsh-page-id'], ID)
+          const img = find(tree, (n) => n.type === 'img')
+          assert.ok(img, '紧凑卡片必须含缩略图 <img>')
+          const link = find(tree, (n) => n.type === 'a' && n.props.className === 'dsp-url')
+          assert.ok(link, '紧凑卡片必须含 a.dsp-url')
+          assert.ok(link.props.href.startsWith('http://'), 'a.dsp-url href 必须是完整 http 链接')
+          assert.ok(link.props.href.includes(`id=${ID}`))
+          const btn = find(tree, (n) => n.type === 'button' && texts(n).join('') === 'openRight')
+          assert.ok(btn, '紧凑卡片必须含「在右侧打开」按钮')
+          assert.equal(findAll(tree, (n) => n.type === 'iframe').length, 0, '紧凑卡片内 iframe 数必须为 0')
+        }
+        setToggle(true)
+      }
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 父 run_code 结果不重复触发：父 tool/result 文本含 URL 甚至末行路径也不当成 show_page 收集', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition } = h._t
+      const fullUrl = `http://127.0.0.1:3080/dsh-pages/page?id=${ID}&v=1`
+      const events = [
+        ...ptcTurnEvents(),
+        ptcDispatch(4, { subCallId: 'rc-1:ptc:1' }),
+        {
+          type: 'tool/result', seq: 5, surfaceOp: 'append',
+          data: {
+            turn: 1, step: 1,
+            message: { source: { kind: 'tool', callId: 'rc-1' }, content: [{ type: 'text', text: `已生成页面\n${fullUrl}\n/dsh-pages/page?id=${ID}&v=1` }], isError: false },
+          },
+        },
+        { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+      ]
+      const engine = createTurnEngine(pagesTurnDefinition)
+      engine.feed(events)
+      const loc = engine.buildAll()[0].loc
+      assert.ok(loc, '应发布 locationData')
+      assert.equal(loc.value.pages.length, 1, 'PTC 页面只收一次，父 run_code 的 tool/result 不得重复收集')
+      assert.equal(loc.value.pages[0].callId, 'rc-1:ptc:1')
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 同回合改两次同一页只留更高版本；replaceWindow 重放不重复也不出两张卡片', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition } = h._t
+      const base = [
+        { type: 'turn/start', seq: 10, data: { turn: 2 } },
+        { type: 'tool/call', seq: 11, data: { turn: 2, step: 1, callId: 'rc-a', name: 'run_code', arguments: '{}' } },
+        ptcDispatch(12, { parentCallId: 'rc-a', subCallId: 'rc-a:ptc:1', v: 1, title: '第一版' }),
+        ptcDispatch(13, { parentCallId: 'rc-a', subCallId: 'rc-a:ptc:2', v: 2, title: '第二版（修好）' }),
+        { type: 'tool/result', seq: 14, surfaceOp: 'append', data: { turn: 2, step: 1, message: { source: { callId: 'rc-a' }, content: [{ type: 'text', text: 'done' }], isError: false } } },
+        { type: 'turn/end', seq: 15, data: { turn: 2, reason: { kind: 'completed' } } },
+      ]
+      const inc = createTurnEngine(pagesTurnDefinition)
+      for (const ev of base) inc.feed([ev])
+      // 迟到/重放的旧版本（seq 更大但 v 更旧）不得覆盖 v2
+      inc.feed([ptcDispatch(16, { parentCallId: 'rc-a', subCallId: 'rc-a:ptc:3', v: 1, title: '迟到的旧版' })])
+      const locInc = inc.buildAll().find((x) => x.loc)?.loc
+      assert.ok(locInc)
+      assert.deepEqual(locInc.value.pages.map((p) => [p.v, p.title]), [[2, '第二版（修好）']])
+
+      const replay = createTurnEngine(pagesTurnDefinition)
+      replay.replaceWindow(base)
+      const locReplay = replay.buildAll().find((x) => x.loc)?.loc
+      assert.ok(locReplay)
+      assert.equal(locReplay.turn, 2)
+      assert.deepEqual(locReplay.value.pages.map((p) => [p.v, p.title]), [[2, '第二版（修好）']])
+      assert.equal(replay.buildAll().filter((x) => x.loc !== null).length, 1)
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 异常与噪音过滤：isError、其它工具、非法 meta、非 append 结果不收集；无 turn 归属时不瞎猜', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition } = h._t
+      const def = pagesTurnDefinition
+      // turn/start 之前的孤立 PTC 事件：match 必须返回 null（没有 turn 号时不瞎猜）
+      assert.equal(def.match(ptcDispatch(1, { subCallId: 'orphan' })), null, '没有 turn/start 且 location 未知时 match 不应返回 Context id')
+
+      const noise = [
+        { type: 'turn/start', seq: 1, data: { turn: 1 } },
+        ptcDispatch(2, { subCallId: 'p-err', isError: true, title: '失败页' }),
+        ptcDispatch(3, { subCallId: 'p-bash', name: 'bash', title: 'Bash页' }),
+        ptcDispatch(4, {
+          subCallId: 'p-trunc-nometa',
+          content: [{ type: 'text', text: `已显示\n/dsh-pages/page?id=${ID}&v=1\n(Omitted...)` }],
+          meta: { id: 'bad_id', v: 1 },
+        }),
+        toolCall(5, 'native-rep', '原生替换'),
+        { ...toolResult(6, 'native-rep', 1), surfaceOp: 'replace' },
+        { type: 'turn/end', seq: 7, data: { turn: 1, reason: { kind: 'completed' } } },
+      ]
+      const engine = createTurnEngine(def)
+      engine.feed(noise)
+      const loc = engine.buildAll()[0].loc
+      assert.ok(loc)
+      assert.equal(loc.value.pages.length, 0, '错误、非 show_page、非法引用与 replace 副本都不应被收集')
+      assert.equal(def.match(ptcDispatch(8, { name: 'bash' })), null, '非 show_page 的 ptc-dispatch match 返回 null')
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 跨 Turn 隔离与混合调用：原生与 PTC 各自归回合，Context id 不同且 buildLocationData.turn 与 id 一致', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition } = h._t
+      const ID_A = 'aaaaaa1-11111111'
+      const ID_B = 'bbbbbb2-22222222'
+      const ID_C = 'cccccc3-33333333'
+      const events = [
+        { type: 'turn/start', seq: 1, data: { turn: 1 } },
+        { type: 'tool/call', seq: 2, data: { turn: 1, callId: 'na', name: 'show_page', arguments: JSON.stringify({ title: '原生A' }) } },
+        { type: 'tool/result', seq: 3, surfaceOp: 'append', data: { turn: 1, message: { source: { callId: 'na' }, content: [{ type: 'text', text: `/dsh-pages/page?id=${ID_A}&v=1` }], isError: false } } },
+        { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        { type: 'turn/start', seq: 10, data: { turn: 2 } },
+        { type: 'tool/call', seq: 11, data: { turn: 2, callId: 'rc-b', name: 'run_code', arguments: '{}' } },
+        ptcDispatch(12, { rootCallId: 'rc-b', parentCallId: 'rc-b', subCallId: 'rc-b:ptc:1', id: ID_B, title: 'PTC-B', text: `/dsh-pages/page?id=${ID_B}&v=3` }),
+        { type: 'tool/result', seq: 13, surfaceOp: 'append', data: { turn: 2, message: { source: { callId: 'rc-b' }, content: [{ type: 'text', text: 'ok' }], isError: false } } },
+        { type: 'turn/end', seq: 14, data: { turn: 2, reason: { kind: 'completed' } } },
+        { type: 'turn/start', seq: 20, data: { turn: 3 } },
+        { type: 'tool/call', seq: 21, data: { turn: 3, callId: 'rc-c', name: 'run_code', arguments: '{}' } },
+        ptcDispatch(22, { rootCallId: 'rc-c', parentCallId: 'rc-c', subCallId: 'rc-c:ptc:1', id: ID_C, title: '纯PTC-C', text: `/dsh-pages/page?id=${ID_C}&v=1` }),
+        { type: 'turn/end', seq: 23, data: { turn: 3, reason: { kind: 'completed' } } },
+      ]
+      for (const mode of ['append', 'replaceWindow']) {
+        const engine = createTurnEngine(pagesTurnDefinition)
+        const matched = mode === 'append' ? engine.feed(events) : engine.replaceWindow(events)
+        const pubs = engine.buildAll().filter((x) => x.loc !== null)
+        assert.equal(pubs.length, 3, `${mode}: 3 个含页面的回合应各自发布一份 locationData`)
+        assert.deepEqual(pubs.map((x) => x.id).sort(), ['1', '2', '3'], `${mode}: Context id 各不相同`)
+        for (const p of pubs) {
+          assert.equal(String(p.loc.turn), p.id, `${mode}: buildLocationData.turn 必须与 Context id 一致`)
+          assert.equal(p.ctx.matches[0].role, 'start')
+        }
+        assert.deepEqual(pubs.find((p) => p.id === '1').loc.value.pages.map((p) => p.id), [ID_A])
+        assert.deepEqual(pubs.find((p) => p.id === '2').loc.value.pages.map((p) => [p.id, p.v]), [[ID_B, 3]])
+        assert.deepEqual(pubs.find((p) => p.id === '3').loc.value.pages.map((p) => p.id), [ID_C])
+
+        // 防御：把 turn 1 的 location 塞给 turn 2 的 Context，update 不得收下跨 turn 的 PTC 子调用
+        const ctx2 = engine.buildAll().find((p) => p.id === '2').ctx
+        const before = ctx2.state.pages.length
+        const mismatched = { ...ptcDispatch(30, { id: ID_A, v: 9 }), data: { ...ptcDispatch(30).data } }
+        const stAfter = pagesTurnDefinition.update({ state: ctx2.state }, { event: mismatched, role: 'update', location: { kind: 'step', turn: { turn: 1 }, step: { turn: 1, step: 1 } } })
+        assert.equal(stAfter.pages.length, before, 'location.turn 与 Context 不一致时必须忽略')
+        // location 解析不到 turn（session / unresolved）时同样放弃收集
+        const stNoLoc = pagesTurnDefinition.update({ state: ctx2.state }, { event: mismatched, role: 'update', location: { kind: 'unresolved' } })
+        assert.equal(stNoLoc.pages.length, before, 'location 无法解析 turn 时不得瞎猜 turn 号')
+        assert.ok(matched.length === events.length)
+      }
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 末行截断兜底（spill）：pageRefOf 为 null 但 meta.id / meta.v 合法时靠 meta 兜底收集', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition, TurnTail, pageRefOf } = h._t
+      const truncated = [{ type: 'text', text: `已显示页面\n/dsh-pages/page?id=${ID}&v=1\n(Omitted...)` }]
+      assert.equal(pageRefOf({ content: truncated }), null, '前提：末行截断后 pageRefOf 确实解析不到')
+      const meta = { id: ID, v: 5, title: '截断兜底页', display: 'inline', url: `http://127.0.0.1:3080/dsh-pages/page?id=${ID}&v=5` }
+      const events = [
+        ...ptcTurnEvents(),
+        ptcDispatch(4, { content: truncated, meta }),
+        { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+      ]
+      const engine = createTurnEngine(pagesTurnDefinition)
+      engine.replaceWindow(events)
+      const loc = engine.buildAll()[0].loc
+      assert.ok(loc && loc.value.pages.length === 1, 'meta 兜底应收集到 1 个页面')
+      assert.equal(loc.value.pages[0].id, ID)
+      assert.equal(loc.value.pages[0].v, 5)
+      assert.equal(loc.value.pages[0].title, 'PTC页')
+      assert.equal(loc.value.pages[0].url, meta.url)
+      const tree = expand(TurnTail({
+        turn: { data: new Map([[loc.key, loc.value]]), end: { seq: 5 } },
+        seq: 5, t: (k) => k, open: () => {},
+      }))
+      assert.ok(tree && tree.props.className.includes('dsp-tail'))
+      assert.ok(find(tree, (n) => n.type === 'a' && n.props.className === 'dsp-url' && n.props.href === meta.url))
+    })
+  } finally { h.dispose() }
+})
+
+test('PTC 分页截断防御：窗口起点截掉 turn/start 时不抛引擎异常、不错误发布其他 turn 的 locationData', async () => {
+  const h = loadHarness()
+  try {
+    h.withGlobals(() => {
+      const { pagesTurnDefinition } = h._t
+      // 窗口从 turn 5 的中间开始：locationIndex 在 rebuild 时若窗口内没有任何 turn 坐标，PTC 事件的 location 可能是 session/unresolved
+      const windowTail = [
+        ptcDispatch(102, { rootCallId: 'rc-5', parentCallId: 'rc-5', subCallId: 'rc-5:ptc:1' }),
+      ]
+      const engine = createTurnEngine(pagesTurnDefinition)
+      assert.doesNotThrow(() => { engine.replaceWindow(windowTail) })
+      for (const item of engine.buildAll()) {
+        if (item.loc !== null) {
+          assert.equal(Number.isSafeInteger(item.loc.turn), true, '一旦发布 locationData，turn 必须是安全整数')
+          assert.equal(String(item.loc.turn), item.id)
+        }
+      }
+      // 若引擎在窗口内给了明确的 turn location（如窗口内存在父 run_code 的 tool/call 但缺 turn/start），
+      // 增量 match 仍可能因游标与 turn 不一致产生不同 Context id；引擎必须不抛错、不串数据。
+      const partial = [
+        { type: 'tool/call', seq: 101, data: { turn: 5, step: 2, callId: 'rc-5', name: 'run_code', arguments: '{}' } },
+        ptcDispatch(102, { rootCallId: 'rc-5', parentCallId: 'rc-5', subCallId: 'rc-5:ptc:1' }),
+      ]
+      const e2 = createTurnEngine(pagesTurnDefinition)
+      assert.doesNotThrow(() => { e2.replaceWindow(partial) })
+    })
+  } finally { h.dispose() }
+})

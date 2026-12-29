@@ -4,11 +4,11 @@
  * 隔离保证：
  *   - 所有临时 HOME / USERPROFILE / DSH_HOME / TMP / npm cache / pnpm store / Chrome profile 均落在 mkdtemp 目录内；
  *   - 复用本机已装 DSH CLI（只读调用，不往其目录写任何文件）；npm pack 当前仓库 tgz 后用 dsh plugin add 安装进临时 web profile；
- *   - 使用独立非 3080 端口与 Anthropic Messages 假模型 SSE（原生 tool_use 调 show_page），绝不请求或触碰 127.0.0.1:3080 与真实 ~/.dsh；
+ *   - 使用独立非 3080 端口与 Anthropic Messages 假模型 SSE（原生 tool_use 调 show_page，PTC 模式下调 run_code 子调用 show_page），绝不请求或触碰 127.0.0.1:3080 与真实 ~/.dsh；
  *   - 结束（含异常 finally）taskkill 子进程树（DSH、无头 Chrome、体检浏览器）并清理临时目录（--keep 可保留排查）。
  *
  * 用法：node e2e/e2e-m88.mjs [--port <端口>] [--keep]
- * 退出码：5 组场景与隔离红线全部通过为 0，任一 [FAIL] 为 1。
+ * 退出码：6 组场景与隔离红线全部通过为 0，任一 [FAIL] 为 1。
  */
 
 import fs from 'node:fs'
@@ -151,12 +151,14 @@ async function pickFreePort(preferred) {
 // ── 测试页面素材 ──
 const TITLE_A = 'ALPHA旗舰手机对比'
 const TITLE_B = 'BETA搬家采购清单'
+const TITLE_PTC = 'PTC模式回合报告'
 const pageHtml = (title, body) => `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
 <style>:root{--bg:#f7f8fa;--card:#fff;--fg:#1f2329}:root[data-theme="dark"]{--bg:#17181b;--card:#24262b;--fg:#ececec}body{font-family:system-ui,"Microsoft YaHei",sans-serif;margin:0;padding:24px;color:var(--fg);background:var(--bg)}h1{font-size:24px;margin:0 0 12px}section{background:var(--card);border-radius:12px;padding:16px 20px;margin:12px 0;line-height:1.7}ul{margin:8px 0;padding-left:22px}</style></head>
 <body><main><h1>${title}</h1>${body}</main></body></html>`
 const HTML_A_V1 = pageHtml(TITLE_A, '<section><p>第一版：三款旗舰手机核心参数一览，覆盖屏幕、续航与影像表现。</p><ul><li>屏幕：6.3 英寸 OLED 120Hz</li><li>续航：典型使用一天半</li><li>影像：主摄 5000 万像素</li></ul></section>')
 const HTML_A_V2 = pageHtml(TITLE_A, '<section><p>第二版更新：按性价比重新排序后的对比结论，补充价格与重量维度。</p><ul><li>性价比首选：标准版旗舰，重量 198g</li><li>长续航首选：Pro Max 款，电池 5000mAh</li></ul></section><section><p>第二版新增总结段落：日常均衡使用推荐标准版。</p></section>')
 const HTML_B = pageHtml(TITLE_B, '<section><p>搬家前两周准备事项清单：</p><ul><li>预约搬家公司并确认报价</li><li>办理宽带移机与水电燃气过户</li><li>打包季节性衣物并标注箱号</li></ul></section>')
+const HTML_PTC = pageHtml(TITLE_PTC, '<section><p>PTC 模式经 run_code 子调用 show_page 生成：验证侧边自动弹出与对话末尾紧凑卡片同时出现。</p></section>')
 
 // ── 假模型：Anthropic Messages SSE（原生 tool_use 调 show_page；收到 tool_result 后把完整 URL 拼成 Markdown [页面](URL) 输出） ──
 const llmLog = []
@@ -166,6 +168,7 @@ let toolSeq = 0
 const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content || []).map((c) => c.text || (c.type === 'tool_result' ? '[tool_result]' : '')).join(' '))
 const allToolResultsText = (msgs) => msgs.filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => m.content.filter((c) => c.type === 'tool_result')).map((c) => (typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join(''))).join('\n')
 const extractUrl = (txt) => (/https?:\/\/[^\s）)\]"'<>]*\/dsh-pages\/page\?id=[a-z0-9-]+&v=\d+/.exec(txt) || [''])[0]
+let dshWebOrigin = ''
 
 async function sse(res, blocks, stop) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
@@ -204,28 +207,42 @@ const llm = http.createServer((req, res) => {
     const msgs = body.messages || []
     const last = msgs[msgs.length - 1] || {}
     const hasShowPage = Array.isArray(body.tools) && body.tools.some((t) => t.name === 'show_page')
+    const hasRunCode = Array.isArray(body.tools) && body.tools.some((t) => t.name === 'run_code')
     const lastText = textOf(last)
-    llmLog.push({ toolsCount: (body.tools || []).length, hasShowPage, last: lastText.slice(0, 140) })
+    const lastUserMsg = [...msgs].reverse().find((m) => m.role === 'user' && !(Array.isArray(m.content) && m.content.some((c) => c && c.type === 'tool_result')))
+    const lastPromptText = lastUserMsg ? textOf(lastUserMsg) : ''
+    llmLog.push({ toolsCount: (body.tools || []).length, hasShowPage, hasRunCode, last: lastText.slice(0, 140) })
 
     if (!Array.isArray(body.tools) || body.tools.length === 0) {
       return sse(res, [{ type: 'text', text: 'M88页面测试' }], 'end_turn')
     }
     const isToolResult = lastText.includes('[tool_result]') || (Array.isArray(last.content) && last.content.some((c) => c && c.type === 'tool_result'))
+    const id = () => `toolu_m88_${Date.now()}_${++toolSeq}`
     if (isToolResult) {
       const trBlocks = (last.content || []).filter((c) => c && c.type === 'tool_result')
       const trText = trBlocks.map((c) => (typeof c.content === 'string' ? c.content : (c.content || []).map((x) => x.text || '').join(''))).join('\n')
       const callId = trBlocks[0]?.tool_use_id || ''
-      const url = extractUrl(trText)
+      let url = extractUrl(trText)
+      if (!url) {
+        const rel = (/\/dsh-pages\/page\?id=[a-z0-9-]+&v=\d+/.exec(trText) || [''])[0]
+        if (rel && dshWebOrigin) url = `${dshWebOrigin}${rel}`
+      }
       let title = ''
-      for (const m of msgs) for (const c of (Array.isArray(m.content) ? m.content : [])) if (c && c.type === 'tool_use' && c.id === callId) title = c.input?.title || ''
+      let toolName = ''
+      for (const m of msgs) for (const c of (Array.isArray(m.content) ? m.content : [])) if (c && c.type === 'tool_use' && c.id === callId) { title = c.input?.title || ''; toolName = c.name || '' }
+      if (!title && lastPromptText.includes('MAKE-PTC')) title = TITLE_PTC
       if (!pageIdA && title === TITLE_A && url) pageIdA = (/[?&]id=([^&]+)/.exec(url) || [])[1] || ''
-      toolResults.push({ text: trText, url, title, callId })
+      toolResults.push({ text: trText, url, title, callId, toolName })
       const text = url ? `已为你做好网页：[${title || '点击查看网页'}](${url})\n\n页面已生成，点击上面的完整链接或右侧预览即可查看。` : `生成页面时遇到问题：${trText.slice(0, 300)}`
       return sse(res, [{ type: 'text', text }], 'end_turn')
     }
 
+    if (hasRunCode && lastPromptText.includes('MAKE-PTC')) {
+      const ptcHtmlJson = JSON.stringify(HTML_PTC)
+      const code = `const r = await tools.show_page({ title: ${JSON.stringify(TITLE_PTC)}, html: ${ptcHtmlJson}, display: 'card' });\ninspect(r.text);`
+      return sse(res, [{ type: 'tool_use', id: id(), name: 'run_code', input: { code, description: 'PTC 调用 show_page 生成测试网页' } }], 'tool_use')
+    }
     if (!hasShowPage) return sse(res, [{ type: 'text', text: 'ERROR_NO_SHOW_PAGE_TOOL：模型工具列表里没有 show_page' }], 'end_turn')
-    const id = () => `toolu_m88_${Date.now()}_${++toolSeq}`
     if (lastText.includes('MAKE-B')) {
       return sse(res, [{ type: 'tool_use', id: id(), name: 'show_page', input: { title: TITLE_B, html: HTML_B } }], 'tool_use')
     }
@@ -433,6 +450,7 @@ try {
 
   webPort = await pickFreePort(arg('--port', ''))
   if (webPort === FORBIDDEN_PORT) throw new Error('端口绝不能为 3080')
+  dshWebOrigin = `http://127.0.0.1:${webPort}`
   const chromeExecutable = chromeBin()
   if (chromeExecutable) env.CHROME_BIN = chromeExecutable
   web = spawn(process.execPath, [cliBinJs, 'web', '--patch', workspacePatch, '--no-open', '--port', String(webPort), '--host', '127.0.0.1'], { env, cwd: work, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
@@ -777,6 +795,127 @@ try {
   const metaAPath = path.join(tmpPagesDir, pageId, 'meta.json')
   const metaA = fs.existsSync(metaAPath) ? JSON.parse(fs.readFileSync(metaAPath, 'utf8')) : null
   check('5.6 隔离交叉验证：临时 HOME 内恰好 2 个页面目录且页面 A 有 2 个版本', tmpDirs.length === 2 && metaA?.versions?.length === 2, JSON.stringify({ tmpDirs: tmpDirs.length, versionsA: metaA?.versions?.map((v) => v.v) }))
+
+  // ═══ 场景 6：PTC 模式（run_code 子调用 show_page）+ 刷新重放 + 标准模式原生回归 ═══
+  console.log('\n========== 场景 6：PTC 模式 TurnTail 紧凑卡片与标准模式回归 ==========')
+  const s6Start = results.length
+  const clickCenter = async (selectorExpr) => {
+    const box = await page(`(() => { const el = ${selectorExpr}; if (!el) return null; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null })()`)
+    if (!box) return false
+    await chrome.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 }, sessionId)
+    await chrome.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 }, sessionId)
+    return true
+  }
+  const newSessionWithPreset = async (presetRe, presetKey) => {
+    await dismissModals()
+    const clickedNew = await clickCenter(`([...document.querySelectorAll('button')].find((b) => b.getBoundingClientRect().width > 0 && (b.getAttribute('aria-label') === '新建会话' || b.getAttribute('aria-label') === 'New session' || /(^|\\s)\\w*newSession\\w*(\\s|$)/.test(b.className))))`)
+    if (!clickedNew) {
+      await page(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.getBoundingClientRect().width > 0 && /^(新会话|New session)$/.test((x.textContent || '').trim())); if (b) b.click(); return !!b })()`)
+    }
+    const seatExpr = `([...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.getBoundingClientRect().width > 0 && (b.getAttribute('title') === '选择新任务使用的 Agent 预设' || b.getAttribute('title') === 'Choose the agent preset for your new task')))`
+    const hasSeat = await until(`!!(${seatExpr})`, 30000)
+    if (!hasSeat) return { ok: false, step: 'no-hero-seat' }
+    await clickCenter(seatExpr)
+    const optExpr = `([...document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="menu"] [class*="item"]')].find((el) => el.getBoundingClientRect().width > 0 && ${presetRe}.test((el.textContent || '').trim()) && (el.getAttribute('role') === 'menuitem' || (el.textContent || '').length < 120)))`
+    let clickedOpt = await until(`!!(${optExpr})`, 8000)
+    if (clickedOpt) clickedOpt = await clickCenter(optExpr)
+    if (!clickedOpt) {
+      clickedOpt = await page(`(() => { const els = [...document.querySelectorAll('button, [role="menuitem"], li, div')].filter((el) => el.getBoundingClientRect().width > 0 && ${presetRe}.test((el.textContent || '').trim()) && (el.textContent || '').length < 120); const el = els.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length)[0]; if (el) el.click(); return !!el })()`)
+    }
+    await sleep(1200)
+    const seatText = await page(`(${seatExpr})?.textContent?.trim() || ''`).catch(() => '')
+    return { ok: !!clickedOpt && (presetKey === 'ptc' ? /PTC/i.test(seatText) : /标准|Standard/i.test(seatText)), seatText, clickedOpt }
+  }
+
+  const ptcPresetInfo = await newSessionWithPreset('/^(PTC 模式|PTC mode)/i', 'ptc')
+  check('6.1 新建会话并选择 PTC 预设（选择器显示 PTC）', !!(ptcPresetInfo && ptcPresetInfo.ok), JSON.stringify(ptcPresetInfo))
+  const llmBeforePtc = llmLog.length
+  const trBeforePtc = toolResults.length
+  await say('MAKE-PTC 请在 PTC 模式下通过 run_code 调用 show_page 生成测试页面')
+  const ptcResult = await waitToolResult(trBeforePtc, 90000)
+  const urlPtc = ptcResult?.url || ''
+  const pageIdPtc = (/[?&]id=([^&]+)/.exec(urlPtc) || [])[1] || ''
+  const ptcLlmReq = llmLog.slice(llmBeforePtc).find((x) => x.hasRunCode && x.toolsCount > 0)
+  check('6.2 【真 PTC 路径】模型请求 tools 含 run_code，且假模型顶层调用 run_code 触发 show_page 子调用生成新页面',
+    !!(ptcLlmReq && !ptcLlmReq.hasShowPage && ptcResult?.toolName === 'run_code' && pageIdPtc && pageIdPtc !== pageId && urlPtc.includes('/dsh-pages/page?id=')),
+    JSON.stringify({ ptcLlmReq, toolName: ptcResult?.toolName, pageIdPtc, urlPtc, textHead: (ptcResult?.text || '').slice(0, 200) }))
+
+  const autoOpenPtc = await until(`(() => {
+    const f = [...document.querySelectorAll('iframe.dsp-full')].find((el) => { const r = el.getBoundingClientRect(); return r.width > 100 && r.height > 100 && (el.getAttribute('src') || '').includes('id=${pageIdPtc}') })
+    return f ? { src: f.getAttribute('src') } : false
+  })()`, 60000)
+  check('6.3 【PTC 自动弹出】右侧栏自动弹出 iframe.dsp-full 且 src 指向新 pageIdPtc', !!(autoOpenPtc && pageIdPtc), JSON.stringify(autoOpenPtc))
+
+  // 只检查该 PTC 回合自己的 turn-tail 容器（不能串到别的回合）
+  const tailPtcInfo = await until(`(() => {
+    const tailRoot = [...document.querySelectorAll('[data-turn-tail]')].find((el) => el.querySelector('.dsp-tail .dsp-card[data-dsh-page-id="${pageIdPtc}"]'))
+    if (!tailRoot) return false
+    const card = tailRoot.querySelector('.dsp-tail .dsp-card[data-dsh-page-id="${pageIdPtc}"]')
+    const tail = card.closest('.dsp-tail')
+    const img = card.querySelector('img')
+    const link = card.querySelector('a.dsp-url')
+    const btn = [...card.querySelectorAll('button')].find((b) => /右侧|right/i.test((b.textContent || '') + (b.getAttribute('aria-label') || '')))
+    const href = link ? (link.getAttribute('href') || '') : ''
+    const iframeCount = tail ? tail.querySelectorAll('iframe').length : -1
+    return (href.includes('id=${pageIdPtc}') && !!img && !!btn && iframeCount === 0) ? { turn: tailRoot.getAttribute('data-turn-tail'), href, hasImg: true, hasBtn: true, iframeCount } : false
+  })()`, 30000)
+  check('6.4 【PTC TurnTail 紧凑卡片】该回合 [data-turn-tail] 下出现 .dsp-tail .dsp-card（缩略图 + a.dsp-url 完整链接 + 打开按钮），iframe 数为 0', !!tailPtcInfo, JSON.stringify(tailPtcInfo))
+
+  const replyLinkPtc = await until(`(() => {
+    const links = [...document.querySelectorAll('a[href]')].filter((a) => !a.closest('.dsp-tail, .dsp-tab, [data-sidebar-right-panel]') && (a.getAttribute('href') || '').startsWith('http://') && (a.getAttribute('href') || '').includes('/dsh-pages/page?id=${pageIdPtc}'))
+    return links.length ? links.map((a) => a.getAttribute('href')) : false
+  })()`, 30000)
+  check('6.5 【PTC 正文完整链接】助手最终回复正文含该 pageIdPtc 的 http:// <a> 链接', !!replyLinkPtc, JSON.stringify(replyLinkPtc))
+  await shot('g6-ptc-auto-open-and-tail-card')
+
+  // 6.6 同会话再发一个不生成网页的回合：页面卡片不应串到新回合尾巴
+  const bodyTextBeforeIdle = await page(`document.body.innerText.split('好的，我可以把内容做成网页。').length`).catch(() => 0)
+  await say('HELLO 再来一句普通回复，不要生成网页')
+  await until(`document.body.innerText.split('好的，我可以把内容做成网页。').length > ${bodyTextBeforeIdle}`, 60000)
+  await sleep(1500)
+  const cardTotalAfterSecondTurn = await page(`document.querySelectorAll('.dsp-tail .dsp-card[data-dsh-page-id="${pageIdPtc}"]').length`)
+  check('6.6 【不串回合】同会话后续普通回合不会重复挂出上一回合的 PTC 紧凑卡片（DOM 中该卡片仍恰好 1 张）', cardTotalAfterSecondTurn === 1, String(cardTotalAfterSecondTurn))
+
+  // 6.7 重放回归：先把右侧栏切到历史列表，再刷新页面；卡片应在、右侧栏不应自动重弹 PTC 历史网页
+  await page(`document.querySelector('[data-dsh-pages-history]')?.click()`)
+  await until(`(() => { const s = ${GALLERY_PROBE_JS}; return !!(s && s.openPanel) })()`, 10000).catch(() => null)
+  await chrome.cdp('Page.reload', {}, sessionId)
+  const replayTail = await until(`(() => {
+    const card = document.querySelector('.dsp-tail .dsp-card[data-dsh-page-id="${pageIdPtc}"]')
+    if (!card) return false
+    const link = card.querySelector('a.dsp-url')
+    const href = link ? (link.getAttribute('href') || '') : ''
+    return href.includes('id=${pageIdPtc}') ? { href } : false
+  })()`, 90000)
+  await sleep(3500)
+  const replaySide = await page(`(() => {
+    const s = ${SIDE_PROBE_JS}
+    return { open: s.open, galleryShown: s.galleryShown, ptcFullFrames: s.fullFrames.filter((src) => src.includes('id=${pageIdPtc}')).length, sideFramesWithPtc: s.sideFrames.filter((src) => src.includes('id=${pageIdPtc}')).length }
+  })()`).catch((e) => ({ error: e.message }))
+  check('6.7 【刷新重放】F5 后 PTC 紧凑卡片依然存在，且右侧栏不会自动重弹历史 PTC 网页', !!(replayTail && replaySide && replaySide.ptcFullFrames === 0 && replaySide.sideFramesWithPtc === 0), JSON.stringify({ replayTail, replaySide }))
+  await shot('g6-ptc-after-reload')
+
+  // 6.8 标准模式（原生 tool/call）回归
+  const stdPresetInfo = await newSessionWithPreset('/^(标准模式|Standard mode)/i', 'standard')
+  check('6.8 另建会话切换到标准模式（选择器显示标准模式 / Standard mode）', !!(stdPresetInfo && stdPresetInfo.ok), JSON.stringify(stdPresetInfo))
+  const llmBeforeStd = llmLog.length
+  const trBeforeStd = toolResults.length
+  await say('MAKE-B 标准模式生成搬家清单回归')
+  const stdResult = await waitToolResult(trBeforeStd, 90000)
+  const urlStd = stdResult?.url || ''
+  const pageIdStd = (/[?&]id=([^&]+)/.exec(urlStd) || [])[1] || ''
+  const stdLlmReq = llmLog.slice(llmBeforeStd).find((x) => x.hasShowPage && x.toolsCount > 0)
+  check('6.9 【标准模式原生回归】模型工具列表含 show_page、顶层 tool_use 为 show_page 并生成新页面', !!(stdLlmReq && stdResult?.toolName === 'show_page' && pageIdStd), JSON.stringify({ stdLlmReq, toolName: stdResult?.toolName, pageIdStd }))
+  const stdBoth = await until(`(() => {
+    const f = [...document.querySelectorAll('iframe.dsp-full')].find((el) => { const r = el.getBoundingClientRect(); return r.width > 100 && r.height > 100 && (el.getAttribute('src') || '').includes('id=${pageIdStd}') })
+    const card = document.querySelector('.dsp-tail .dsp-card[data-dsh-page-id="${pageIdStd}"]')
+    const link = card && card.querySelector('a.dsp-url')
+    const tail = card && card.closest('.dsp-tail')
+    if (!f || !card || !link || !tail || tail.querySelectorAll('iframe').length !== 0) return false
+    return { src: f.getAttribute('src'), href: link.getAttribute('href') }
+  })()`, 45000)
+  check('6.10 【标准模式原生回归】自动弹出 iframe.dsp-full + TurnTail 紧凑卡片同时正常', !!stdBoth, JSON.stringify(stdBoth))
+  console.log(`[场景6结果] ${results.slice(s6Start).every((r) => r.ok) ? '[PASS]' : '[FAIL]'}`)
 } catch (e) {
   check('脚本执行未发生未捕获异常', false, (e && e.stack) || String(e))
 } finally {
