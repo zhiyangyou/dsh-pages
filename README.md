@@ -17,17 +17,17 @@
 
 ![提问 → 模型写页面 → 页面嵌在回复下面能点 → 右侧打开整页 → 两边勾选实时同步 → 跟着换浅色](assets/demo.gif)
 
-让 DSH（DeepSeek Harness）的模型把回答做成一页网页：对比、清单、图表、计算器、测验……页面**直接嵌在回复下面**，能点能用，深浅色跟着 DSH 走，填过的东西重开还在。改一次存一版，旧版留着能翻；右侧栏看整页，一键导出 PNG / PDF / HTML。页面里的按钮还能把这一下回传给 AI（测验、清单、对比模板自带，手写页加个 `data-dsh-action` 就行），装了设计台的话右侧栏多一个「用设计台精修」，整页交给 [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio) 接着改。
+让 DSH（DeepSeek Harness）的模型把回答做成一页网页：对比、清单、图表、计算器、测验……生成后**默认在右侧栏自动弹出整页预览**，回复下方显示紧凑卡片与完整网页链接，页面能点能用，深浅色跟着 DSH 走，填过的东西重开还在。改一次存一版，旧版留着能翻；右侧栏看整页，一键导出 PNG / PDF / HTML。页面里的按钮还能把这一下回传给 AI（测验、清单、对比模板自带，手写页加个 `data-dsh-action` 就行），装了设计台的话右侧栏多一个「用设计台精修」，整页交给 [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio) 接着改。
 
 常见的报告、对比、清单、数据看板、时间线、学习卡片、测验、流程图、思维导图、技术路线有**现成模板**：模型只写内容，插件负责排版和交互，出得快、省 token、不会写坏；模板放不下的才让模型写整页网页。
 
-> **一句话**：DeepSeek Harness（DSH）插件，模型用 `show_page` 把回答做成一页，直接显示在对话里、能交互；10 种常用模板只写内容就行，跟随深浅色、有版本、存好自动体检、能导出；页面里的按钮能回传给 AI，整页还能交给设计台精修。
+> **一句话**：DeepSeek Harness（DSH）插件，模型用 `show_page` 把回答做成一页，默认在右侧栏自动弹出整页预览，对话里给出紧凑卡片与完整链接、能交互；10 种常用模板只写内容就行，跟随深浅色、有版本、存好自动体检、能导出；页面里的按钮能回传给 AI，整页还能交给设计台精修。
 >
 > **什么时候用**：「做成一页给我看」「做个房贷计算器」「三款手机对比一下」——看一页比读一段字清楚的时候。
 >
 > **安装**：DSH「插件」页 →「添加插件」，填 `@orderg-x/dsh-pages`（npm 包，连不上 npm 会自动换国内镜像），重启 DSH。保留原 DSH 0.1 / 0.2 / 0.3 版本范围，按 DSH 自身的版本检查规则加入整个 0.4.x（含预发布版）；不放行 0.5（含预发布版）。已在 DSH 0.3.0-rc.4、rc.5、0.4.0-alpha.1 的 macOS / Windows / Linux 网页版实测页面生成、侧栏、版本切换、两窗保存同步及 HTML / PNG 导出。其他允许安装的新版本仍需日常回归验证。DSH 版本检查包含预发布版，普通 npm peer 解析对后续补丁的预发布版（如 0.4.1-alpha.1）可能不同。
 >
-> **English:** a DeepSeek Harness (DSH) plugin. The model calls `show_page` to turn an answer into a web page that lives right in the chat — either by filling one of 10 built-in templates (report, compare, checklist, dashboard, timeline, flashcards, quiz, flow, mind map, roadmap: the model writes only the content) or by writing a full page, which picks up the same design automatically. Pages are interactive, following DSH's light/dark theme, versioned (edit → v2, flip back anytime), checked automatically in a headless browser after saving, opened full-size in the right sidebar, and exported to PNG / PDF / HTML. Buttons on a page can hand the action back to the AI, and the sidebar can hand the whole page to Design Studio. Install: on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages`, then restart DSH.
+> **English:** a DeepSeek Harness (DSH) plugin. The model calls `show_page` to turn an answer into a web page that auto-opens full-size in the right sidebar, with a compact card and full clickable URL in the reply — either by filling one of 10 built-in templates (report, compare, checklist, dashboard, timeline, flashcards, quiz, flow, mind map, roadmap: the model writes only the content) or by writing a full page, which picks up the same design automatically. Pages are interactive, following DSH's light/dark theme, versioned (edit → v2, flip back anytime), checked automatically in a headless browser after saving, opened full-size in the right sidebar, and exported to PNG / PDF / HTML. Buttons on a page can hand the action back to the AI, and the sidebar can hand the whole page to Design Studio. Install: on the DSH Plugins page, click Add plugin and enter `@orderg-x/dsh-pages`, then restart DSH.
 
 ## 安装
 
@@ -48,11 +48,13 @@
 ## 用起来是什么样
 
 1. **写的时候**：工具组里先出一张骨架卡片，「正在写页面… 已写 12 KB」。
-2. **写好了**：页面直接嵌在回复下面，一出来就是内容的高度（体检时量好了，不跳）；太高先收起，点「展开」看全。长报告类模型可以选只放一张缩略图卡片。
-3. **右侧栏**：点「在右侧打开」看整页；顶上能翻版本（‹ v2 / 3 ›）、导出、刷新；装了设计台时多一个「用设计台精修」；「‹ 全部页面」是做过的所有页面（带缩略图）。右侧栏「+」里也有「我的页面」入口。
-4. **再改**：说「把标题改大一点」，模型带上 `page_id` 再调一次，存成 v2。对话里旧回合还是 v1，新回合是 v2。
-5. **我的页面**：页面多了能搜标题；不要的点「×」再点「确定删除？」，整页挪进回收站（`~/.dsh/dsh-pages/trash/`，挪回 `pages/` 就回来了）。
-6. **手机上**（配合 [dsh-mobile](https://github.com/OrderG-X/dsh-mobile)）：页面照样嵌在对话里，标题栏按钮自动变短；「在右侧打开」铺满整屏。
+2. **写好了**：默认在右侧栏自动弹出整页预览，回复下方显示紧凑卡片（标题、版本、缩略图、完整可点击的网页 URL 链接与「在右侧打开」按钮），不再默认在对话里内嵌整页大页面，避免对话流与侧边栏重复渲染；`InlinePage` 组件仍保留在代码中。
+3. **右侧栏**：生成完成会自动弹出整页，也可点卡片上的「在右侧打开」或正文链接手动打开；顶上能翻版本（‹ v2 / 3 ›）、导出、刷新；装了设计台时多一个「用设计台精修」；「‹ 全部页面」返回历史网页列表。右侧栏「+」里也有「我的页面」入口。
+4. **输入框工具栏开关与「历史」按钮**：输入框右下工具栏（梁神模式拨杆与模型选择器左侧）新增「网页预览」开关和「历史」按钮。开关默认开启，状态持久化在 `localStorage`（键 `dsh-pages:auto-open`），多标签页通过 `storage` 事件与 `BroadcastChannel` 同步。关闭开关会立即自动收起右侧栏网页并停止后续自动弹出，模型照常生成网页并在对话里给出紧凑卡片与完整链接；重新开启后恢复自动侧边弹出（不会补弹关闭期间生成的历史页面）。点「历史」直接在右侧栏打开历史网页列表（Gallery）。
+5. **自动弹出边界**：只在实时生成网页（事件流增量追加，含原生 `show_page` 与 PTC `run_code` 子调用）且处于当前前台会话时自动弹出；重开会话、回放历史消息、翻历史或插件热重载都不会误弹，切换会话会自动清理订阅。
+6. **再改**：说「把标题改大一点」，模型带上 `page_id` 再调一次，存成 v2。对话里旧回合的卡片仍对应 v1，新回合对应 v2。
+7. **我的页面（历史网页浏览）**：跨会话列出 `~/.dsh/dsh-pages/pages` 下全部历史网页（按最近更新时间倒序，上限 300 个），支持列表与预览一键切换（「‹ 全部页面」返回列表）。搜索框始终显示，可直接搜标题；新增手动「刷新」按钮；加载失败时保留旧列表并提示，不再静默变成空列表。多版本页面在列表卡片上可直接点 `v1`、`v2` 等版本按钮打开指定版本；不要的点「×」再点「确定删除？」两次确认后，整页移入回收站 `~/.dsh/dsh-pages/trash/`（手动挪回 `pages/` 即可恢复）。
+8. **手机上**（配合 [dsh-mobile](https://github.com/OrderG-X/dsh-mobile)）：回复下方显示紧凑卡片与完整链接，标题栏按钮自动变短；「在右侧打开」铺满整屏。
 
 ## 模板
 
@@ -105,7 +107,7 @@
 - 安全防线：页面内点击后会在 DSH 父界面弹出确认条展示待发送原文，必须由用户在 DSH 界面点「确认发给 AI」才会真正发送，彻底阻断任何恶意页面脚本绕过点击自动给 AI 发指令；同时叠加来源前缀、600ms 节流、4000 字截断与一次性握手口令防刷屏。
 - 发了会提示「已发给 AI」；没发出去（找不到当前会话等）也会说清楚是哪一步没成，不会闷着不吭声。
 
-对话里嵌着的页面和右侧栏的整页都能回传。DSH 0.2.2 / 0.2.3 都有这套接口。
+从对话里打开的页面和右侧栏的整页都能回传。DSH 0.2.2 / 0.2.3 都有这套接口。
 
 ## 用设计台精修
 
@@ -140,7 +142,7 @@
 | `data` | 套模板时 | 模板的内容（JSON），各模板的字段写在工具说明里，示例见 `test/fixtures/template-samples.mjs` |
 | `html` | 二选一 | 不用模板时：完整、自包含的 HTML；样式脚本写在页面里，库可以从 cdn.jsdelivr.net / cdnjs.cloudflare.com / unpkg.com 引 |
 | `page_id` | 否 | 改已有页面时填上次返回的 `page_id`，存成新版本 |
-| `display` | 否 | `inline`（默认，嵌在对话里）或 `card`（只放缩略图卡片，点开在右侧看） |
+| `display` | 否 | 兼容参数（`inline` 或 `card`）：对话里现统一展示紧凑卡片（标题、版本、缩略图、完整链接与「在右侧打开」按钮），整页默认自动在右侧栏弹出 |
 
 ## 安全
 
@@ -163,8 +165,8 @@
 服务端  show_page ──存一版──▶ 无头 Chrome 体检（口令载入）──▶ 结果 + page_id + 地址回给模型
 路由    /dsh-pages/page?id=&v=&theme=   CSP 沙箱 · 塞深浅色 / 高度小脚本（&download=1 是干净的整页）
         /dsh-pages/api/{list,meta,thumb,export,reveal,delete,state}
-客户端  turnTail 槽（回复下方嵌页面 / 缩略图卡片）· toolview 槽（写的时候的骨架卡片）· 右侧栏「页面」标签
-        页面里的按钮回传给 AI（dsp-action → 当前会话）· 「用设计台精修」（探测到 dsh-design-studio 才出）
+客户端  turnTail 槽（回复下方紧凑卡片 + 完整链接）· toolview 槽（写的时候的骨架卡片）· 右侧栏「页面」标签（实时生成自动弹出整页）
+        conversation.input.right 槽（「网页预览」开关与「历史」按钮）· 页面里的按钮回传给 AI（dsp-action → 当前会话）· 「用设计台精修」（探测到 dsh-design-studio 才出）
 ```
 
 - `lib/index.js` —— 工具、路由、把门、导出

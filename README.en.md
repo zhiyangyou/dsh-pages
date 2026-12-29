@@ -17,11 +17,11 @@
 
 ![Ask → the model writes a page → the page sits under the reply, clickable → open the full page on the right → ticks sync live on both sides → follows light mode](assets/demo.gif)
 
-Let the model in DSH (DeepSeek Harness) turn an answer into a web page: comparisons, checklists, charts, calculators, quizzes... The page is **embedded right under the reply** and works as is. It follows DSH's light/dark theme, and whatever you filled in is still there when you reopen it. Every edit is saved as a new version, and old ones stay one click away. The right sidebar shows the full page, and one click exports PNG / PDF / HTML. Buttons on a page can also hand the click back to the AI (built into the quiz, checklist and compare templates; for a hand-written page add `data-dsh-action`), and with Design Studio installed the sidebar gains a "Refine in Design Studio" button that hands the whole page to [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio).
+Let the model in DSH (DeepSeek Harness) turn an answer into a web page: comparisons, checklists, charts, calculators, quizzes... When a page is generated, it **auto-opens full-size in the right sidebar by default**, and the reply below shows a compact card with the full clickable URL. The page works as is: it follows DSH's light/dark theme, and whatever you filled in is still there when you reopen it. Every edit is saved as a new version, and old ones stay one click away. The right sidebar shows the full page, and one click exports PNG / PDF / HTML. Buttons on a page can also hand the click back to the AI (built into the quiz, checklist and compare templates; for a hand-written page add `data-dsh-action`), and with Design Studio installed the sidebar gains a "Refine in Design Studio" button that hands the whole page to [dsh-design-studio](https://github.com/OrderG-X/dsh-design-studio).
 
 Common page types (reports, comparisons, checklists, dashboards, timelines, flashcards, quizzes, flowcharts, mind maps, roadmaps) have **ready-made templates**: the model writes only the content, and the plugin handles layout and interaction. It is fast, saves tokens and doesn't break. The model writes a full web page only when no template fits.
 
-> **In one line:** a DeepSeek Harness (DSH) plugin. The model uses `show_page` to turn an answer into a page that shows right in the chat and is interactive. The 10 common templates need content only. Pages follow light/dark, have versions, are checked automatically after saving, and can be exported. Buttons on a page can hand the action back to the AI, and the whole page can be handed to Design Studio for refinement.
+> **In one line:** a DeepSeek Harness (DSH) plugin. The model uses `show_page` to turn an answer into a page that auto-opens full-size in the right sidebar by default, with a compact card and full clickable link in the chat. The 10 common templates need content only. Pages follow light/dark, have versions, are checked automatically after saving, and can be exported. Buttons on a page can hand the action back to the AI, and the whole page can be handed to Design Studio for refinement.
 >
 > **Use it for:** "Make that into a page", "Build me a mortgage calculator", "Compare these three phones" — whenever a page is clearer than a paragraph of text.
 >
@@ -46,11 +46,13 @@ For development you can link a local directory: enter this repo's absolute path 
 ## What it looks like
 
 1. **While writing:** a skeleton card appears in the tool group: "Writing the page… 12.0 KB written".
-2. **When done:** the page is embedded right under the reply, already at the height of its content (measured during the check, so it doesn't jump). If it is too tall it starts collapsed; click "Expand" to see all of it. For long reports the model can choose to show just a thumbnail card.
-3. **Right sidebar:** click "Open on the right" to see the full page. At the top you can flip between versions (‹ v2 / 3 ›), export, and refresh. With Design Studio installed there is also "Refine in Design Studio". "‹ All pages" lists every page you've made, with thumbnails. The "+" in the right sidebar also has a "My pages" entry.
-4. **Edit again:** say "make the title bigger", and the model calls the tool again with the `page_id`, saving v2. In the chat, earlier turns still show v1 and new turns show v2.
-5. **My pages:** with many pages you can search by title. To remove one, click "×" then "Delete?", and the whole page moves to the trash (`~/.dsh/dsh-pages/trash/`; move it back into `pages/` to restore it).
-6. **On your phone** (with [dsh-mobile](https://github.com/OrderG-X/dsh-mobile)): pages are still embedded in the chat, and the title bar buttons shorten automatically. "Open on the right" fills the whole screen.
+2. **When done:** the full page preview auto-opens in the right sidebar by default, and a compact card appears under the reply (title, version, thumbnail, full clickable URL, and an "Open on the right" button), instead of embedding a large iframe in the conversation and rendering the page twice. The `InlinePage` component remains in the codebase.
+3. **Right sidebar:** opens automatically when generation finishes, or manually via "Open on the right" on the card or the link in the reply. At the top you can flip between versions (‹ v2 / 3 ›), export, and refresh. With Design Studio installed there is also "Refine in Design Studio". "‹ All pages" goes back to the history page list. The "+" in the right sidebar also has a "My pages" entry.
+4. **Composer toggle and "History" button:** the input toolbar (in `conversation.input.right`, order 10 and 5, to the left of the mode toggle and model selector) gains a "Page preview" toggle and a "History" button. The toggle is on by default, persisted in `localStorage` (key `dsh-pages:auto-open`), and synced across tabs via `storage` events and `BroadcastChannel`. Turning it off immediately collapses the sidebar page and stops future auto-opens; the model still calls `show_page` and posts compact cards with full links in the chat. Turning it back on resumes auto-opening without replaying pages generated while it was off. Clicking "History" opens the history page list (Gallery) directly in the right sidebar.
+5. **When auto-open fires:** only on live page generation (streamed append events, covering both native `show_page` calls and PTC `run_code` subcalls via `tool/ptc-dispatch`) in the currently active foreground session. Reopening a session, replaying history, browsing older messages, or plugin hot-reload never triggers it, and switching sessions cleans up the subscription.
+6. **Edit again:** say "make the title bigger", and the model calls the tool again with the `page_id`, saving v2. In the chat, cards on earlier turns still point to v1 and new turns to v2.
+7. **My pages (history browsing):** lists all pages across sessions under `~/.dsh/dsh-pages/pages` (sorted by most recently updated, capped at 300), with one-click switching between list and preview ("‹ All pages" returns to the list). The search box is always visible for filtering by title, and a manual "Reload" button is available. If loading fails, the previous list is kept with a notice instead of silently becoming empty. Multi-version pages have direct `v1` / `v2` version buttons on their list cards to open a specific version. To remove one, click "×" then confirm "Delete?" (two-step confirmation), and the whole page moves to the trash (`~/.dsh/dsh-pages/trash/`; move it back into `pages/` manually to restore).
+8. **On your phone** (with [dsh-mobile](https://github.com/OrderG-X/dsh-mobile)): the reply shows the compact card and full link, and the title bar buttons shorten automatically. "Open on the right" fills the whole screen.
 
 ## Templates
 
@@ -103,7 +105,7 @@ A button on a page doesn't only change the page itself — the click can also be
 - Safety boundary: clicking a page action opens a trusted confirmation bar in the DSH parent UI showing the exact message text, and only sends after the user explicitly clicks "Send to AI" — completely blocking any untrusted page script from auto-prompting the AI, backed by a source prefix, 600ms cooldown, 4,000-char cap and per-frame handshake token.
 - A successful send shows "Sent to AI". If it can't be sent (no current session, and so on) it says which step failed instead of failing silently.
 
-Both the page embedded in the chat and the full page in the right sidebar can send actions back. These interfaces exist on both DSH 0.2.2 and 0.2.3.
+Pages opened from the chat and the full page in the right sidebar can both send actions back. These interfaces exist on both DSH 0.2.2 and 0.2.3.
 
 ## Refine in Design Studio
 
@@ -138,7 +140,7 @@ If there are problems, the model fixes them and calls the tool again; if there a
 | `data` | With a template | The template's content (JSON). Each template's fields are in the tool description; for examples see `test/fixtures/template-samples.mjs` |
 | `html` | One of the two | Without a template: a complete, self-contained HTML page; write styles and scripts in the page, and libraries can be loaded from cdn.jsdelivr.net / cdnjs.cloudflare.com / unpkg.com |
 | `page_id` | No | To edit an existing page, pass the `page_id` returned last time; it is saved as a new version |
-| `display` | No | `inline` (default, embedded in the chat) or `card` (only a thumbnail card; click to open it on the right) |
+| `display` | No | Compatibility parameter (`inline` or `card`): replies now consistently show a compact card (title, version, thumbnail, full URL and "Open on the right" button), while the full page auto-opens in the right sidebar |
 
 ## Security
 
@@ -161,8 +163,8 @@ If there are problems, the model fixes them and calls the tool again; if there a
 server   show_page ──save a version──▶ headless Chrome check (token load) ──▶ result + page_id + URL back to the model
 routes   /dsh-pages/page?id=&v=&theme=   CSP sandbox · injects light/dark and height scripts (&download=1 is the clean full page)
          /dsh-pages/api/{list,meta,thumb,export,reveal,delete,state}
-client   turnTail slot (page / thumbnail card under the reply) · toolview slot (skeleton card while writing) · "Pages" tab in the right sidebar
-         buttons on a page go back to the AI (dsp-action → current session) · "Refine in Design Studio" (only when dsh-design-studio is detected)
+client   turnTail slot (compact card + full link under the reply) · toolview slot (skeleton card while writing) · "Pages" tab in the right sidebar (auto-opens live pages)
+         conversation.input.right slot ("Page preview" toggle and "History" button) · buttons on a page go back to the AI (dsp-action → current session) · "Refine in Design Studio" (only when dsh-design-studio is detected)
 ```
 
 - `lib/index.js` — tools, routes, gatekeeping, export
