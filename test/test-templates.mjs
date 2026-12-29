@@ -186,7 +186,7 @@ test('流程图分层：顺着往下排，往回连的不算层；同层按上�
 
 test('工具：传 template + data 就套模板，结果里说用了哪个；版本记下模板名；两样都没给就报错', async () => {
   const out = await tool.execute({ title: '搬家清单', template: 'checklist', data: SAMPLES.checklist.data })
-  assert.match(out.text, /已显示页面「搬家清单」，用的清单模板/)
+  assert.match(out.text, /已保存页面「搬家清单」（第 1 版），用的清单模板/)
   assert.equal(out.template, 'checklist')
   const meta = JSON.parse(fs.readFileSync(path.join(tmp, '.dsh', 'dsh-pages', 'pages', out.id, 'meta.json'), 'utf8'))
   assert.equal(meta.versions[0].template, 'checklist')
