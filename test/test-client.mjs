@@ -157,7 +157,7 @@ test('同一回合改了同一页几次：只留最后一版', () => {
   assert.deepEqual(loc.value.pages.map((p) => [p.v, p.title, p.display]), [[2, '对比（修好）', 'card']])
 })
 
-test('回复下方：默认把页面直接嵌在对话里，带深浅色', () => {
+test('回复下方：默认显示紧凑卡片与完整链接，点击在右侧打开', () => {
   const loc = runTurn([
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
     call('a', 'show_page', { title: '计算器', html: '<p>x</p>' }),
@@ -165,19 +165,16 @@ test('回复下方：默认把页面直接嵌在对话里，带深浅色', () =>
   ])
   const turn = { data: new Map([[loc.key, loc.value]]), end: { seq: 9 } }
   const tree = expand(tail.render({ turn, seq: 9, t: (k) => k, open: (id, v, title) => opened.push({ id, v, title }) }))
-  const frame = find(tree, (n) => n.type === 'iframe')
-  assert.equal(frame.props.className, 'dsp-frame')
-  assert.equal(frame.props.src, `/dsh-pages/page?id=${ID}&v=1&theme=light`)
-  assert.match(frame.props.sandbox, /allow-scripts/)
-  assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
-  assert.equal(frame.props.style.height, '420px')
-  assert.equal(frame.props.scrolling, 'no')
+  assert.equal(find(tree, (n) => n.type === 'iframe'), null)
+  const img = find(tree, (n) => n.type === 'img')
+  assert.ok(img)
+  assert.equal(img.props.src, `/dsh-pages/api/thumb?id=${ID}&v=1&theme=light`)
   const go = find(tree, (n) => n.type === 'button' && texts(n).join('').includes('openRight'))
   go.props.onClick()
   assert.deepEqual(opened.pop(), { id: ID, v: 1, title: '计算器' })
 })
 
-test('回复下方：体检量过高度的页面一开始就按那个高度，载好前盖着骨架', () => {
+test('回复下方：h 高度仍收集，对话里展示对应版本的紧凑卡片', () => {
   const loc = runTurn([
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
     call('a', 'show_page', { title: '计算器', html: '<p>x</p>' }),
@@ -186,10 +183,10 @@ test('回复下方：体检量过高度的页面一开始就按那个高度，�
   assert.equal(loc.value.pages[0].h, 636)
   const turn = { data: new Map([[loc.key, loc.value]]), end: { seq: 9 } }
   const tree = expand(tail.render({ turn, seq: 9, t: (k) => k, open: () => {} }))
-  const frame = find(tree, (n) => n.type === 'iframe')
-  assert.equal(frame.props.style.height, '636px')
-  assert.equal(frame.props.src, `/dsh-pages/page?id=${ID}&v=3&theme=light`)
-  assert.ok(find(tree, (n) => n.props && n.props.className === 'dsp-loading'))
+  assert.equal(find(tree, (n) => n.type === 'iframe'), null)
+  const img = find(tree, (n) => n.type === 'img')
+  assert.ok(img)
+  assert.ok(img.props.src.includes('&v=3'))
 })
 
 test('回复下方：display 是 card 时画成缩略图卡片，点一下在右侧打开', () => {
@@ -661,7 +658,7 @@ test('子路径部署：iframe、下载、缩略图、列表、导出、删除�
     return { ok: true, status: 200, json: async () => ({ ok: true }) }
   }
   try {
-    // 1. 不带前缀的工具结果仍能解析出 id、v、h，且 TurnTail 渲染的 iframe 带子路径前缀
+    // 1. 不带前缀的工具结果仍能解析出 id、v、h，且 TurnTail 渲染的缩略图带子路径前缀
     assert.deepEqual(
       pageRefOf({ content: [{ type: 'text', text: `已显示页面\npage_id: ${ID}\n/dsh-pages/page?id=${ID}&v=3&h=636` }] }),
       { id: ID, v: 3, h: 636 },
@@ -687,7 +684,7 @@ test('子路径部署：iframe、下载、缩略图、列表、导出、删除�
     const loc = pagesTurnDefinition.buildLocationData({ state: st }, 'turn', undefined)
     assert.deepEqual(loc.value.pages.map((p) => [p.id, p.v, p.h]), [[ID, 3, 636]])
     const tailTree = expand(TurnTail({ turn: { data: new Map([[loc.key, loc.value]]), end: { seq: 9 } }, seq: 9, t, open: () => {} }))
-    assert.equal(find(tailTree, (n) => n.type === 'iframe').props.src, `${PREFIX}dsh-pages/page?id=${ID}&v=3&theme=light`)
+    assert.equal(find(tailTree, (n) => n.type === 'img').props.src, `${PREFIX}dsh-pages/api/thumb?id=${ID}&v=3&theme=light`)
 
     // 2. Frame 首次地址与擅自跳转拉回地址都带前缀；降级 window.open 也带前缀
     const frameNode = Frame({ id: ID, v: 2, theme: 'light', title: '示例页' })
